@@ -287,13 +287,7 @@ func runRoot(cmd *cobra.Command, _ []string) error {
 
 	// Generate initial report. It is informational only: its lookup errors
 	// are warnings. Failures that matter are detected by the restart plan.
-	log.Info("Generating initial report")
-	initialReportCtx, initialReportCancel := stdcontext.WithTimeout(stdcontext.Background(), time.Duration(timeout)*time.Second)
-	initialReport, err := reporter.GenerateReport(initialReportCtx, namespaces)
-	initialReportCancel()
-	if err != nil {
-		return fmt.Errorf("failed to generate initial report: %w", err)
-	}
+	initialReport := generateInitialReport(stdcontext.Background(), log, reporter, namespaces, time.Duration(timeout)*time.Second)
 
 	flags := restartFlags{
 		deployments:   restartDeployments,
@@ -336,31 +330,8 @@ func runRoot(cmd *cobra.Command, _ []string) error {
 		}
 
 		// Print initial report
-		if output == "json" {
-			jsonData, err := json.Marshal(initialReport)
-			if err != nil {
-				return fmt.Errorf("failed to marshal report to JSON: %w", err)
-			}
-			fmt.Println(string(jsonData))
-		} else {
-			log.Info("Initial cluster state:")
-			components := make([]string, 0)
-			if restartDeployments {
-				components = append(components, fmt.Sprintf("Deployments: %d", initialReport.Components.Deployments))
-			}
-			if restartStatefulSets {
-				components = append(components, fmt.Sprintf("StatefulSets: %d", initialReport.Components.StatefulSets))
-			}
-			if restartKafka {
-				components = append(components, fmt.Sprintf("Kafka: %d", initialReport.Components.Kafka))
-			}
-			if restartPostgresql {
-				components = append(components, fmt.Sprintf("PostgreSQL: %d", initialReport.Components.Postgresql))
-			}
-			log.Info("Nodes: %d, %s, Unschedulable: %d",
-				len(initialReport.Nodes),
-				strings.Join(components, ", "),
-				countUnschedulableNodes(initialReport))
+		if err := printClusterReport(log, "Initial cluster state", initialReport, flags); err != nil {
+			return err
 		}
 		return nil
 	}
@@ -687,38 +658,69 @@ func runMaintenance(ctx stdcontext.Context, log *logger.Logger, namespaces []str
 	}
 
 	// Print final report
-	if flags.outputJSON {
-		jsonData, err := json.Marshal(finalReport)
-		if err != nil {
-			return fmt.Errorf("failed to marshal report to JSON: %w", err)
-		}
-		fmt.Println(string(jsonData))
-	} else {
-		log.Info("Final cluster state:")
-		components := make([]string, 0)
-		if flags.deployments {
-			components = append(components, fmt.Sprintf("Deployments: %d", finalReport.Components.Deployments))
-		}
-		if flags.statefulSets {
-			components = append(components, fmt.Sprintf("StatefulSets: %d", finalReport.Components.StatefulSets))
-		}
-		if flags.kafka {
-			components = append(components, fmt.Sprintf("Kafka: %d", finalReport.Components.Kafka))
-		}
-		if flags.postgresql {
-			components = append(components, fmt.Sprintf("PostgreSQL: %d", finalReport.Components.Postgresql))
-		}
-		log.Info("Nodes: %d, %s, Unschedulable: %d",
-			len(finalReport.Nodes),
-			strings.Join(components, ", "),
-			countUnschedulableNodes(finalReport))
+	if err := printClusterReport(log, "Final cluster state", finalReport, flags); err != nil {
+		return err
 	}
 
 	return nil
 }
 
+// generateInitialReport builds the informational initial cluster report.
+// Errors are logged as warnings so an unavailable initial report never aborts
+// the run.
+func generateInitialReport(parent stdcontext.Context, log *logger.Logger, rep *reporter.Reporter, namespaces []string, reportTimeout time.Duration) *reporter.ClusterState {
+	log.Info("Generating initial report")
+	ctx, cancel := stdcontext.WithTimeout(parent, reportTimeout)
+	defer cancel()
+	report, err := rep.GenerateReport(ctx, namespaces)
+	if err != nil {
+		log.Warning("Failed to generate initial report: %v", err)
+		return nil
+	}
+	return report
+}
+
+// printClusterReport prints a cluster state report in text or JSON format.
+// A nil report is logged as a warning so callers never panic or emit JSON null.
+func printClusterReport(log *logger.Logger, label string, report *reporter.ClusterState, flags restartFlags) error {
+	if report == nil {
+		log.Warning("%s unavailable", label)
+		return nil
+	}
+	if flags.outputJSON {
+		jsonData, err := json.Marshal(report)
+		if err != nil {
+			return fmt.Errorf("failed to marshal report to JSON: %w", err)
+		}
+		fmt.Println(string(jsonData))
+		return nil
+	}
+	log.Info("%s:", label)
+	components := make([]string, 0)
+	if flags.deployments {
+		components = append(components, fmt.Sprintf("Deployments: %d", report.Components.Deployments))
+	}
+	if flags.statefulSets {
+		components = append(components, fmt.Sprintf("StatefulSets: %d", report.Components.StatefulSets))
+	}
+	if flags.kafka {
+		components = append(components, fmt.Sprintf("Kafka: %d", report.Components.Kafka))
+	}
+	if flags.postgresql {
+		components = append(components, fmt.Sprintf("PostgreSQL: %d", report.Components.Postgresql))
+	}
+	log.Info("Nodes: %d, %s, Unschedulable: %d",
+		len(report.Nodes),
+		strings.Join(components, ", "),
+		countUnschedulableNodes(report))
+	return nil
+}
+
 // Helper function to count unschedulable nodes
 func countUnschedulableNodes(state *reporter.ClusterState) int {
+	if state == nil {
+		return 0
+	}
 	count := 0
 	for _, node := range state.Nodes {
 		if node.Unschedulable {

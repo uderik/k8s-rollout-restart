@@ -51,7 +51,6 @@ type PodState struct {
 type ComponentState struct {
 	Deployments  int `json:"deployments"`
 	StatefulSets int `json:"statefulSets"`
-	DaemonSets   int `json:"daemonSets"`
 	Kafka        int `json:"kafka"`
 	Postgresql   int `json:"postgresql"`
 }
@@ -131,7 +130,9 @@ func (r *Reporter) resolveKafkaAPIPath(ctx context.Context) string {
 	}
 	path, present, err := operations.ResolveAPIGroupVersion(ctx, r.client.RESTClient(), group, version, "v1", "v1beta2")
 	if err != nil {
-		r.log.Warning("Reporter: cannot resolve Kafka API, Kafka clusters will not be counted: %v", err)
+		if ctx.Err() == nil {
+			r.log.Warning("Reporter: cannot resolve Kafka API, Kafka clusters will not be counted: %v", err)
+		}
 		return ""
 	}
 	if !present {
@@ -150,7 +151,7 @@ func (r *Reporter) countCRs(ctx context.Context, apiPath, namespace, resource st
 		Resource(resource).
 		DoRaw(ctx)
 	if err != nil {
-		if !apierrors.IsNotFound(err) {
+		if ctx.Err() == nil && !apierrors.IsNotFound(err) {
 			r.log.Warning("Reporter: failed to list %s in namespace %s: %v", resource, namespace, err)
 		}
 		return 0
@@ -165,18 +166,32 @@ func (r *Reporter) countCRs(ctx context.Context, apiPath, namespace, resource st
 	return len(list.Items)
 }
 
-// GenerateReport generates a report of the current cluster state
-// If namespaces is empty, report on all namespaces
+// GenerateReport generates a report of the current cluster state.
+// If namespaces is empty, report on all namespaces.
+// Lookup errors (for example missing RBAC on nodes or an unused resource type)
+// are logged as warnings so a partial report is returned instead of blocking
+// maintenance; only context cancellation/timeout or an internal panic returns
+// an error.
 func (r *Reporter) GenerateReport(ctx context.Context, namespaces []string) (*ClusterState, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	report := &ClusterState{
 		Timestamp: time.Now().Format(time.RFC3339),
 		Pods:      make(map[string][]PodState),
 	}
 
 	// Get all nodes
+	var nodeItems []corev1.Node
 	nodes, err := r.client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("failed to list nodes: %w", err)
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("failed to list nodes: %w", err)
+		}
+		r.log.Warning("Reporter: failed to list nodes: %v", err)
+	} else if nodes != nil {
+		nodeItems = nodes.Items
 	}
 
 	// Create a map to track nodes that have pods in our namespaces
@@ -187,55 +202,65 @@ func (r *Reporter) GenerateReport(ctx context.Context, namespaces []string) (*Cl
 	if len(namespacesToCheck) == 0 {
 		nsList, err := r.client.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})
 		if err != nil {
-			return nil, fmt.Errorf("failed to list namespaces: %w", err)
-		}
-
-		for _, ns := range nsList.Items {
-			namespacesToCheck = append(namespacesToCheck, ns.Name)
-		}
-	}
-
-	kafkaAPIPath := r.resolveKafkaAPIPath(ctx)
-
-	// A fixed pool of workers processes the namespaces (no goroutine per
-	// namespace).
-	parallelism := r.parallelism
-	if parallelism < 1 {
-		parallelism = defaultParallelism
-	}
-	parallelism = min(parallelism, len(namespacesToCheck))
-
-	results := make([]namespaceResult, len(namespacesToCheck))
-	jobs := make(chan int)
-	var wg sync.WaitGroup
-	for w := 0; w < parallelism; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range jobs {
-				results[i] = r.collectNamespace(ctx, namespacesToCheck[i], kafkaAPIPath)
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("failed to list namespaces: %w", err)
 			}
-		}()
+			r.log.Warning("Reporter: failed to list namespaces: %v", err)
+		} else if nsList != nil {
+			for _, ns := range nsList.Items {
+				namespacesToCheck = append(namespacesToCheck, ns.Name)
+			}
+		}
 	}
-	for i := range namespacesToCheck {
-		jobs <- i
-	}
-	close(jobs)
-	wg.Wait()
 
-	for _, result := range results {
-		if result.err != nil {
-			return nil, result.err
+	if len(namespacesToCheck) > 0 {
+		kafkaAPIPath := r.resolveKafkaAPIPath(ctx)
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 
-		report.Pods[result.ns] = result.pods
-		report.Components.Deployments += result.deployments
-		report.Components.StatefulSets += result.statefulsets
-		report.Components.Kafka += result.kafka
-		report.Components.Postgresql += result.postgresql
+		// A fixed pool of workers processes the namespaces (no goroutine per
+		// namespace).
+		parallelism := r.parallelism
+		if parallelism < 1 {
+			parallelism = defaultParallelism
+		}
+		parallelism = min(parallelism, len(namespacesToCheck))
 
-		for nodeName := range result.usedNodes {
-			usedNodes[nodeName] = true
+		results := make([]namespaceResult, len(namespacesToCheck))
+		jobs := make(chan int)
+		var wg sync.WaitGroup
+		for w := 0; w < parallelism; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range jobs {
+					results[i] = r.collectNamespace(ctx, namespacesToCheck[i], kafkaAPIPath)
+				}
+			}()
+		}
+		for i := range namespacesToCheck {
+			jobs <- i
+		}
+		close(jobs)
+		wg.Wait()
+
+		for _, result := range results {
+			if result.err != nil {
+				return nil, result.err
+			}
+
+			if result.podsOK {
+				report.Pods[result.ns] = result.pods
+			}
+			report.Components.Deployments += result.deployments
+			report.Components.StatefulSets += result.statefulsets
+			report.Components.Kafka += result.kafka
+			report.Components.Postgresql += result.postgresql
+
+			for nodeName := range result.usedNodes {
+				usedNodes[nodeName] = true
+			}
 		}
 	}
 
@@ -248,7 +273,7 @@ func (r *Reporter) GenerateReport(ctx context.Context, namespaces []string) (*Cl
 
 	// Nodes that have pods in our namespaces, plus every node cordoned by
 	// this run (it may have been emptied by the restart).
-	for _, node := range nodes.Items {
+	for _, node := range nodeItems {
 		if usedNodes[node.Name] || cordoned[node.Name] {
 			report.Nodes = append(report.Nodes, NodeState{
 				Name:              node.Name,
@@ -266,6 +291,7 @@ func (r *Reporter) GenerateReport(ctx context.Context, namespaces []string) (*Cl
 type namespaceResult struct {
 	ns           string
 	pods         []PodState
+	podsOK       bool
 	deployments  int
 	statefulsets int
 	kafka        int
@@ -289,42 +315,59 @@ func (r *Reporter) collectNamespace(ctx context.Context, ns, kafkaAPIPath string
 
 	pods, err := r.client.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		result.err = fmt.Errorf("failed to list pods in namespace %s: %w", ns, err)
-		return result
-	}
-	for i := range pods.Items {
-		pod := &pods.Items[i]
-		if pod.Spec.NodeName != "" {
-			result.usedNodes[pod.Spec.NodeName] = true
+		if ctx.Err() != nil {
+			result.err = fmt.Errorf("failed to list pods in namespace %s: %w", ns, err)
+			return result
 		}
-		result.pods = append(result.pods, PodState{
-			Name:     pod.Name,
-			Status:   string(pod.Status.Phase),
-			Ready:    isPodReady(pod),
-			Restarts: getTotalRestarts(pod),
-			Age:      time.Since(pod.CreationTimestamp.Time).Round(time.Second).String(),
-		})
+		r.log.Warning("Reporter: failed to list pods in namespace %s: %v", ns, err)
+	} else if pods != nil {
+		result.podsOK = true
+		for i := range pods.Items {
+			pod := &pods.Items[i]
+			if pod.Spec.NodeName != "" {
+				result.usedNodes[pod.Spec.NodeName] = true
+			}
+			result.pods = append(result.pods, PodState{
+				Name:     pod.Name,
+				Status:   string(pod.Status.Phase),
+				Ready:    isPodReady(pod),
+				Restarts: getTotalRestarts(pod),
+				Age:      time.Since(pod.CreationTimestamp.Time).Round(time.Second).String(),
+			})
+		}
 	}
 
 	deployments, err := r.client.AppsV1().Deployments(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		result.err = fmt.Errorf("failed to list deployments in namespace %s: %w", ns, err)
-		return result
+		if ctx.Err() != nil {
+			result.err = fmt.Errorf("failed to list deployments in namespace %s: %w", ns, err)
+			return result
+		}
+		r.log.Warning("Reporter: failed to list deployments in namespace %s: %v", ns, err)
+	} else if deployments != nil {
+		result.deployments = len(deployments.Items)
 	}
-	result.deployments = len(deployments.Items)
 
 	statefulsets, err := r.client.AppsV1().StatefulSets(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		result.err = fmt.Errorf("failed to list statefulsets in namespace %s: %w", ns, err)
-		return result
+		if ctx.Err() != nil {
+			result.err = fmt.Errorf("failed to list statefulsets in namespace %s: %w", ns, err)
+			return result
+		}
+		r.log.Warning("Reporter: failed to list statefulsets in namespace %s: %v", ns, err)
+	} else if statefulsets != nil {
+		result.statefulsets = len(statefulsets.Items)
 	}
-	result.statefulsets = len(statefulsets.Items)
 
 	// Count operator-managed resources if their APIs are available
 	if kafkaAPIPath != "" {
 		result.kafka = r.countCRs(ctx, kafkaAPIPath, ns, "kafkas")
 	}
 	result.postgresql = r.countCRs(ctx, "/apis/acid.zalan.do/v1", ns, "postgresqls")
+	if err := ctx.Err(); err != nil {
+		result.err = fmt.Errorf("namespace %s: %w", ns, err)
+		return result
+	}
 	return result
 }
 
