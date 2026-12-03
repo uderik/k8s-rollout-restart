@@ -36,7 +36,6 @@ func newFakeClient(objs ...runtime.Object) *fakeClient {
 func (f *fakeClient) CoreV1() CoreV1Interface    { return fakeCoreV1{f.cs} }
 func (f *fakeClient) AppsV1() AppsV1Interface    { return fakeAppsV1{f.cs} }
 func (f *fakeClient) RESTClient() rest.Interface { return nil }
-func (f *fakeClient) ClearCache()                {}
 
 type fakeCoreV1 struct{ cs *fake.Clientset }
 

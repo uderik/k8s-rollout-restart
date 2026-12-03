@@ -118,7 +118,6 @@ func (f *clusterFakeClient) AppsV1() AppsV1Interface { return nil }
 func (f *clusterFakeClient) RESTClient() rest.Interface {
 	return nil
 }
-func (f *clusterFakeClient) ClearCache() {}
 
 type clusterFakeCoreV1 struct{ f *clusterFakeClient }
 

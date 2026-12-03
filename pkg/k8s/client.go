@@ -25,8 +25,7 @@ const RequestTimeout = 60 * time.Second
 
 // Client wraps Kubernetes client with additional functionality
 type Client struct {
-	clientset    kubernetes.Interface
-	cacheManager *CacheManager
+	clientset kubernetes.Interface
 }
 
 // NewClient creates a new Kubernetes client
@@ -58,51 +57,9 @@ func NewClient(context string, qps float32, burst int) (*Client, error) {
 		return nil, fmt.Errorf("failed to create Kubernetes clientset: %w", err)
 	}
 
-	// Create CacheManager with default settings
-	cacheConfig := CacheConfig{
-		RateLimit: float64(qps),     // Use the same QPS
-		Burst:     burst,            // Use the same Burst
-		CacheTTL:  30 * time.Second, // Reduce cache TTL to 30 seconds
-	}
-
-	cacheManager := NewCacheManager(client, cacheConfig)
-
 	return &Client{
-		clientset:    client,
-		cacheManager: cacheManager,
+		clientset: client,
 	}, nil
-}
-
-// GetDeployment retrieves Deployment through CacheManager
-func (c *Client) GetDeployment(ctx context.Context, namespace, name string) (*appsv1.Deployment, error) {
-	return c.cacheManager.GetDeployment(ctx, namespace, name)
-}
-
-// GetStatefulSet retrieves StatefulSet through CacheManager
-func (c *Client) GetStatefulSet(ctx context.Context, namespace, name string) (*appsv1.StatefulSet, error) {
-	return c.cacheManager.GetStatefulSet(ctx, namespace, name)
-}
-
-// GetNode retrieves Node through CacheManager
-func (c *Client) GetNode(ctx context.Context, name string) (*corev1.Node, error) {
-	return c.cacheManager.GetNode(ctx, name)
-}
-
-// GetNamespace retrieves Namespace through CacheManager
-func (c *Client) GetNamespace(ctx context.Context, name string) (*corev1.Namespace, error) {
-	return c.cacheManager.GetNamespace(ctx, name)
-}
-
-// InvalidateCache clears the cache
-func (c *Client) InvalidateCache() {
-	c.cacheManager.InvalidateCache()
-}
-
-// ClearCache clears the client cache
-func (c *Client) ClearCache() {
-	if c.cacheManager != nil {
-		c.cacheManager.InvalidateCache()
-	}
 }
 
 // AsK8sClient returns a K8sClient interface implementation
@@ -119,15 +76,13 @@ type k8sClientAdapter struct {
 
 func (a *k8sClientAdapter) CoreV1() operations.CoreV1Interface {
 	return &coreV1Adapter{
-		coreV1:       a.client.clientset.CoreV1(),
-		cacheManager: a.client.cacheManager,
+		coreV1: a.client.clientset.CoreV1(),
 	}
 }
 
 func (a *k8sClientAdapter) AppsV1() operations.AppsV1Interface {
 	return &appsV1Adapter{
-		appsV1:       a.client.clientset.AppsV1(),
-		cacheManager: a.client.cacheManager,
+		appsV1: a.client.clientset.AppsV1(),
 	}
 }
 
@@ -135,14 +90,9 @@ func (a *k8sClientAdapter) RESTClient() rest.Interface {
 	return a.client.clientset.Discovery().RESTClient()
 }
 
-func (a *k8sClientAdapter) ClearCache() {
-	a.client.cacheManager.InvalidateCache()
-}
-
 // coreV1Adapter adapts CoreV1Interface
 type coreV1Adapter struct {
-	coreV1       typedcorev1.CoreV1Interface
-	cacheManager *CacheManager
+	coreV1 typedcorev1.CoreV1Interface
 }
 
 func (a *coreV1Adapter) Pods(namespace string) operations.PodInterface {
@@ -204,8 +154,7 @@ func (a *namespaceAdapter) List(ctx context.Context, opts metav1.ListOptions) (*
 
 // appsV1Adapter adapts AppsV1Interface
 type appsV1Adapter struct {
-	appsV1       typedappsv1.AppsV1Interface
-	cacheManager *CacheManager
+	appsV1 typedappsv1.AppsV1Interface
 }
 
 func (a *appsV1Adapter) Deployments(namespace string) operations.DeploymentInterface {
@@ -236,9 +185,6 @@ func (a *deploymentAdapter) List(ctx context.Context, opts metav1.ListOptions) (
 }
 
 func (a *deploymentAdapter) Get(ctx context.Context, name string, opts metav1.GetOptions) (*appsv1.Deployment, error) {
-	// Always read live. Get is used by the readiness-polling loops to observe
-	// Status changing after a restart; serving those reads from the TTL cache
-	// would return stale, pre-restart status and break restart verification.
 	return a.deployments.Get(ctx, name, opts)
 }
 
@@ -260,9 +206,6 @@ func (a *statefulSetAdapter) List(ctx context.Context, opts metav1.ListOptions) 
 }
 
 func (a *statefulSetAdapter) Get(ctx context.Context, name string, opts metav1.GetOptions) (*appsv1.StatefulSet, error) {
-	// Always read live. Get is used by the readiness-polling loops to observe
-	// Status changing after a restart; serving those reads from the TTL cache
-	// would return stale, pre-restart status and break restart verification.
 	return a.statefulsets.Get(ctx, name, opts)
 }
 

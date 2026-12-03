@@ -49,8 +49,6 @@ type K8sClient interface {
 	AppsV1() AppsV1Interface
 	// RESTClient returns REST client
 	RESTClient() rest.Interface
-	// ClearCache clears the client cache
-	ClearCache()
 }
 
 // CoreV1Interface is an interface for CoreV1 API operations

@@ -184,7 +184,6 @@ type crTestClient struct {
 func (c *crTestClient) CoreV1() CoreV1Interface    { return crTestCoreV1{c} }
 func (c *crTestClient) AppsV1() AppsV1Interface    { return nil }
 func (c *crTestClient) RESTClient() rest.Interface { return c.rc }
-func (c *crTestClient) ClearCache()                {}
 
 type crTestCoreV1 struct{ c *crTestClient }
 
