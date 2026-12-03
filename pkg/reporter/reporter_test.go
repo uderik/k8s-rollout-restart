@@ -53,7 +53,6 @@ type fakeReporterClient struct {
 func (c *fakeReporterClient) CoreV1() operations.CoreV1Interface { return fakeCore{c} }
 func (c *fakeReporterClient) AppsV1() operations.AppsV1Interface { return fakeApps{c} }
 func (c *fakeReporterClient) RESTClient() rest.Interface         { return c.rc }
-func (c *fakeReporterClient) ClearCache()                        {}
 
 type fakeCore struct{ c *fakeReporterClient }
 
