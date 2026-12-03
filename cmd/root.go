@@ -227,6 +227,22 @@ func runRoot(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
+	// Validate and normalize namespace flags before any cluster access.
+	var targetNamespaces []string
+	if !allNamespaces {
+		targetNamespaces, err = normalizeNamespaceList("namespace", namespaces, cmd.Flags().Changed("namespace"))
+		if err != nil {
+			return err
+		}
+		if len(targetNamespaces) == 0 {
+			return fmt.Errorf("no namespaces specified")
+		}
+	}
+	ignoredNamespaces, err := normalizeNamespaceList("ignore-namespaces", ignoreNS, cmd.Flags().Changed("ignore-namespaces"))
+	if err != nil {
+		return err
+	}
+
 	// Initialize Kubernetes client
 	log.Info("Initializing Kubernetes client")
 	client, err := k8s.NewClient(ctxName, kubeAPIQPS, kubeAPIBurst)
@@ -246,28 +262,22 @@ func runRoot(cmd *cobra.Command, _ []string) error {
 			return fmt.Errorf("failed to list namespaces: %w", err)
 		}
 
-		// Build a set of namespaces to ignore
-		ignoreSet := make(map[string]bool)
-		for _, ns := range ignoreNS {
-			ignoreSet[ns] = true
-		}
-		// Always ignore kube-system and kube-public
-		ignoreSet["kube-system"] = true
-		ignoreSet["kube-public"] = true
-
+		allNames := make([]string, 0, len(namespacesList.Items))
 		for _, ns := range namespacesList.Items {
-			// Skip ignored namespaces
-			if ignoreSet[ns.Name] {
-				continue
-			}
-			namespaces = append(namespaces, ns.Name)
+			allNames = append(allNames, ns.Name)
 		}
+		targetNamespaces = filterIgnoredNamespaces(allNames, ignoredNamespaces)
 	}
 
 	// Validate namespaces
-	if len(namespaces) == 0 {
+	if len(targetNamespaces) == 0 {
 		return fmt.Errorf("no namespaces specified")
 	}
+
+	// Shadow the package-level namespaces flag slice with the resolved local
+	// list so downstream calls use the normalized/deduplicated namespaces
+	// without mutating global state.
+	namespaces := targetNamespaces
 
 	// Create operations. Every handler logs through the configured root
 	// logger, so --output=json applies to every line.
@@ -835,6 +845,60 @@ func validateExplicitFilterFlags(changed func(string) bool, values map[string][]
 		}
 	}
 	return nil
+}
+
+// normalizeNamespaceList validates, trims, and deduplicates a list of
+// namespace names while preserving first-seen order. When explicit is true
+// (the flag was set on the command line), an empty slice (e.g. -n "") is
+// rejected; empty or whitespace-only items (e.g. -n "app," or -n " ,app") are
+// always rejected.
+func normalizeNamespaceList(flagName string, values []string, explicit bool) ([]string, error) {
+	if explicit && len(values) == 0 {
+		return nil, fmt.Errorf("--%s was set to an empty value", flagName)
+	}
+	seen := make(map[string]struct{}, len(values))
+	result := make([]string, 0, len(values))
+	for _, raw := range values {
+		ns := strings.TrimSpace(raw)
+		if ns == "" {
+			return nil, fmt.Errorf("invalid --%s value: entries must not be empty", flagName)
+		}
+		if _, dup := seen[ns]; dup {
+			continue
+		}
+		seen[ns] = struct{}{}
+		result = append(result, ns)
+	}
+	return result, nil
+}
+
+// filterIgnoredNamespaces returns cluster namespaces excluding kube-system,
+// kube-public, and any namespace listed in ignored, deduplicated while
+// preserving first-seen order.
+func filterIgnoredNamespaces(allNames, ignored []string) []string {
+	ignoreSet := make(map[string]struct{}, len(ignored)+2)
+	for _, ns := range ignored {
+		if trimmed := strings.TrimSpace(ns); trimmed != "" {
+			ignoreSet[trimmed] = struct{}{}
+		}
+	}
+	// Always ignore kube-system and kube-public
+	ignoreSet["kube-system"] = struct{}{}
+	ignoreSet["kube-public"] = struct{}{}
+
+	seen := make(map[string]struct{}, len(allNames))
+	result := make([]string, 0, len(allNames))
+	for _, ns := range allNames {
+		if _, skip := ignoreSet[ns]; skip {
+			continue
+		}
+		if _, dup := seen[ns]; dup {
+			continue
+		}
+		seen[ns] = struct{}{}
+		result = append(result, ns)
+	}
+	return result
 }
 
 // validateFilterFlags validates the pod/node selector flags.
