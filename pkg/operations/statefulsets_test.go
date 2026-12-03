@@ -1,9 +1,12 @@
 package operations
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"sort"
 	"strings"
 	"testing"
@@ -309,5 +312,78 @@ func TestRestartStatefulSets_SkipWait(t *testing.T) {
 		if a.GetVerb() == "get" && a.GetResource().Resource == "statefulsets" {
 			t.Fatalf("--skip-wait must not poll StatefulSet status")
 		}
+	}
+}
+
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	orig := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	os.Stdout = w
+	defer func() { os.Stdout = orig }()
+
+	fn()
+
+	_ = w.Close()
+	var buf bytes.Buffer
+	_, _ = io.Copy(&buf, r)
+	_ = r.Close()
+	return buf.String()
+}
+
+func TestStatefulSetLogSelection_ReadOnlyWording(t *testing.T) {
+	tests := []struct {
+		name      string
+		dryRun    bool
+		objects   []runtime.Object
+		wantLines []string
+	}{
+		{
+			name:      "empty namespace",
+			dryRun:    true,
+			wantLines: []string{"No StatefulSets found in namespace ns"},
+		},
+		{
+			name:    "dry-run with target",
+			dryRun:  true,
+			objects: []runtime.Object{readyStatefulSet("ns", "db")},
+			wantLines: []string{
+				"Found 1 StatefulSet(s) in namespace ns",
+				"Would restart 1/1 StatefulSet(s) in namespace ns",
+				"- db",
+			},
+		},
+		{
+			name:    "execute planning with target",
+			dryRun:  false,
+			objects: []runtime.Object{readyStatefulSet("ns", "db")},
+			wantLines: []string{
+				"Found 1 StatefulSet(s) in namespace ns",
+				"Will restart 1/1 StatefulSet(s) in namespace ns",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := newFakeClient(tt.objects...)
+			ops := NewStatefulSetOperations(client, 1, 5, tt.dryRun, nil, nil, nil, nil, false)
+			out := captureStdout(t, func() {
+				if _, err := ops.PlanStatefulSets(context.Background(), []string{"ns"}); err != nil {
+					t.Errorf("PlanStatefulSets: %v", err)
+				}
+			})
+			if strings.Contains(out, "Restarting StatefulSets") {
+				t.Errorf("read-only planning must not log 'Restarting StatefulSets'; output:\n%s", out)
+			}
+			for _, want := range tt.wantLines {
+				if !strings.Contains(out, want) {
+					t.Errorf("expected output to contain %q; output:\n%s", want, out)
+				}
+			}
+		})
 	}
 }

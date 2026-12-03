@@ -89,25 +89,37 @@ func nonEmptyStrings(in []string) []string {
 // ignored (they would otherwise match every image); with no non-empty
 // substrings the filter is inactive and it returns true.
 func PodMatchesAnyImage(pod *corev1.Pod, substrings []string) bool {
-	substrings = nonEmptyStrings(substrings)
+	return podMatchesParsedImages(pod, nonEmptyStrings(substrings))
+}
+
+// podMatchesParsedImages is the inner implementation of PodMatchesAnyImage for
+// callers that have already stripped empty substrings.
+func podMatchesParsedImages(pod *corev1.Pod, substrings []string) bool {
 	if len(substrings) == 0 {
 		return true
 	}
-	images := make([]string, 0, len(pod.Spec.Containers)+len(pod.Spec.InitContainers)+len(pod.Spec.EphemeralContainers))
 	for _, c := range pod.Spec.Containers {
-		images = append(images, c.Image)
+		if matchesAnySubstring(c.Image, substrings) {
+			return true
+		}
 	}
 	for _, c := range pod.Spec.InitContainers {
-		images = append(images, c.Image)
+		if matchesAnySubstring(c.Image, substrings) {
+			return true
+		}
 	}
 	for _, c := range pod.Spec.EphemeralContainers {
-		images = append(images, c.Image)
+		if matchesAnySubstring(c.Image, substrings) {
+			return true
+		}
 	}
-	for _, img := range images {
-		for _, sub := range substrings {
-			if strings.Contains(img, sub) {
-				return true
-			}
+	return false
+}
+
+func matchesAnySubstring(s string, substrings []string) bool {
+	for _, sub := range substrings {
+		if strings.Contains(s, sub) {
+			return true
 		}
 	}
 	return false

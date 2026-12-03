@@ -14,7 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// StatefulSetOperations implements StatefulSetOperator interface.
+// StatefulSetOperations handles rolling restarts of StatefulSets.
 //
 // --parallel has the same semantics as for Deployments: at most --parallel
 // StatefulSet rollouts are in progress at any time, globally across
@@ -22,19 +22,17 @@ import (
 // (bounded per resource by --timeout) and then takes the next one. Any
 // failure stops new launches, with or without --skip-wait.
 type StatefulSetOperations struct {
-	clientset       K8sClient
-	parallel        int
-	timeout         int
-	dryRun          bool
-	log             *logger.Logger
-	minAge          *time.Duration
-	podLabels       []string
-	podAnnotations  []string
-	containerImages []string
-	skipWait        bool
-	runStop         *RunStop        // run-wide stop signal shared with the other resource types
-	pollInterval    time.Duration   // readiness poll interval (defaultPollInterval when zero)
-	podHealth       PodHealthPolicy // when an update-revision pod fails the rollout wait at once
+	clientset K8sClient
+	parallel  int
+	timeout   int
+	dryRun    bool
+	log       *logger.Logger
+	minAge    *time.Duration
+	podFilter
+	skipWait     bool
+	runStop      *RunStop        // run-wide stop signal shared with the other resource types
+	pollInterval time.Duration   // readiness poll interval (defaultPollInterval when zero)
+	podHealth    PodHealthPolicy // when an update-revision pod fails the rollout wait at once
 }
 
 // SetLogger replaces the logger (the configured root logger, so that
@@ -59,44 +57,18 @@ func (s *StatefulSetOperations) SetPodHealthPolicy(p PodHealthPolicy) {
 
 // NewStatefulSetOperations creates a new StatefulSetOperations instance
 func NewStatefulSetOperations(clientset K8sClient, parallel, timeout int, dryRun bool, minAge *time.Duration, podLabels []string, podAnnotations []string, containerImages []string, skipWait bool) *StatefulSetOperations {
+	log := logger.NewLogger(dryRun)
 	return &StatefulSetOperations{
-		clientset:       clientset,
-		parallel:        parallel,
-		timeout:         timeout,
-		dryRun:          dryRun,
-		log:             logger.NewLogger(dryRun),
-		minAge:          minAge,
-		podLabels:       podLabels,
-		podAnnotations:  podAnnotations,
-		containerImages: containerImages,
-		skipWait:        skipWait,
-		podHealth:       DefaultPodHealthPolicy(),
+		clientset: clientset,
+		parallel:  parallel,
+		timeout:   timeout,
+		dryRun:    dryRun,
+		log:       log,
+		minAge:    minAge,
+		podFilter: newPodFilter(podLabels, podAnnotations, containerImages, log),
+		skipWait:  skipWait,
+		podHealth: DefaultPodHealthPolicy(),
 	}
-}
-
-// hasPodFilters reports whether any pod-level filter (labels, annotations, or
-// container image) is active, based on the parsed (valid) filter values.
-func (s *StatefulSetOperations) hasPodFilters() bool {
-	return len(ParseLabelsOrAnnotations(s.podLabels)) > 0 ||
-		len(ParseLabelsOrAnnotations(s.podAnnotations)) > 0 ||
-		len(nonEmptyStrings(s.containerImages)) > 0
-}
-
-// podMatchesFilters reports whether a pod satisfies all active pod-level filters.
-func (s *StatefulSetOperations) podMatchesFilters(pod *corev1.Pod) bool {
-	return s.podHasRequiredLabels(pod.Labels) &&
-		s.podHasRequiredAnnotations(pod.Annotations) &&
-		PodMatchesAnyImage(pod, s.containerImages)
-}
-
-// podHasRequiredLabels checks if a pod has all the required labels
-func (s *StatefulSetOperations) podHasRequiredLabels(podLabels map[string]string) bool {
-	return MatchesRequirements(podLabels, ParseLabelsOrAnnotations(s.podLabels))
-}
-
-// podHasRequiredAnnotations checks if a pod has all the required annotations
-func (s *StatefulSetOperations) podHasRequiredAnnotations(podAnnotations map[string]string) bool {
-	return MatchesRequirements(podAnnotations, ParseLabelsOrAnnotations(s.podAnnotations))
 }
 
 // statefulSetSelection is the result of selecting StatefulSets in one
@@ -238,11 +210,11 @@ func (s *StatefulSetOperations) selectAll(ctx context.Context, namespaces []stri
 // logSelection reports what was selected and skipped in a namespace.
 func (s *StatefulSetOperations) logSelection(sel *statefulSetSelection) {
 	ns := sel.namespace
-	s.log.Info("Restarting StatefulSets in namespace: %s", ns)
 	if sel.total == 0 {
-		s.log.Info("No StatefulSets found in namespace: %s", ns)
+		s.log.Info("No StatefulSets found in namespace %s", ns)
 		return
 	}
+	s.log.Info("Found %d StatefulSet(s) in namespace %s", sel.total, ns)
 
 	if len(sel.postgres) > 0 {
 		s.log.Info("Skipping the following StatefulSets in namespace %s (will be restarted via PostgreSQL Operator):", ns)
@@ -271,13 +243,17 @@ func (s *StatefulSetOperations) logSelection(sel *statefulSetSelection) {
 	}
 
 	if len(sel.toRestart) == 0 {
-		s.log.Info("No eligible StatefulSets to restart in namespace: %s", ns)
+		s.log.Info("No eligible StatefulSets to restart in namespace %s", ns)
 		return
 	}
-	s.log.Info("Found %d StatefulSet(s) to restart in namespace: %s", len(sel.toRestart), ns)
+	verb := "Will restart"
+	if s.dryRun {
+		verb = "Would restart"
+	}
+	s.log.Info("%s %d/%d StatefulSet(s) in namespace %s", verb, len(sel.toRestart), sel.total, ns)
 	if s.dryRun {
 		for _, sts := range sel.toRestart {
-			s.log.Info("Would restart StatefulSet: %s/%s", ns, sts.Name)
+			s.log.Info("- %s", sts.Name)
 		}
 	}
 }

@@ -456,7 +456,7 @@ func TestRestartCRTargets_BoundedStopsAndReportsNotStarted(t *testing.T) {
 	)
 	targets := []crTarget{{"a", "c1"}, {"a", "c2"}, {"b", "c3"}, {"b", "c4"}, {"c", "c5"}}
 	rs := NewRunStop()
-	err := restartCRTargets(context.Background(), logger.NewLogger(false), "Test", 2, false, rs, targets,
+	err := restartCRTargets(context.Background(), logger.NewLogger(false), "Test", 2, rs, targets,
 		func(_ context.Context, tg crTarget, _ *RunStop) error {
 			mu.Lock()
 			running++

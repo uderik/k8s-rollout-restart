@@ -10,37 +10,6 @@ import (
 	"k8s.io/client-go/rest"
 )
 
-// KafkaOperator defines the interface for Kafka cluster operations
-type KafkaOperator interface {
-	// RestartKafkaClusters restarts all Kafka clusters in the given namespaces
-	RestartKafkaClusters(ctx context.Context, namespaces []string) error
-}
-
-// DeploymentOperator defines the interface for deployment operations
-type DeploymentOperator interface {
-	// RestartDeployments restarts all deployments in the given namespaces
-	RestartDeployments(ctx context.Context, namespaces []string) error
-	// GetDeploymentsToRestart returns a list of deployments that would be restarted
-	GetDeploymentsToRestart(ctx context.Context, namespaces []string) ([]string, error)
-}
-
-// StatefulSetOperator defines the interface for statefulset operations
-type StatefulSetOperator interface {
-	// RestartStatefulSets restarts all statefulsets in the given namespaces
-	RestartStatefulSets(ctx context.Context, namespaces []string) error
-	// GetStatefulSetsToRestart returns a list of statefulsets that would be restarted
-	GetStatefulSetsToRestart(ctx context.Context, namespaces []string) ([]string, error)
-}
-
-// ClusterOperator defines the interface for cluster operations
-type ClusterOperator interface {
-	// CordonNodes cordons all nodes with pods from the namespaces or all nodes if cordonAllNodes is true
-	CordonNodes(ctx context.Context, namespaces []string, cordonAllNodes bool, nodeLabels []string, excludeLabels []string) error
-
-	// CordonedNodes returns the nodes cordoned by this run (never uncordoned by the tool)
-	CordonedNodes() []string
-}
-
 // K8sClient defines the interface for Kubernetes client operations
 type K8sClient interface {
 	// CoreV1 returns interface for working with CoreV1 API

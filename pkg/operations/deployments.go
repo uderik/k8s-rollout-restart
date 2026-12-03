@@ -15,7 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// DeploymentOperations implements DeploymentOperator interface.
+// DeploymentOperations handles rolling restarts of Deployments.
 //
 // Concurrency semantics of --parallel: targets are first selected in every
 // namespace (at most --parallel namespaces at once), then a pool of --parallel
@@ -26,21 +26,17 @@ import (
 // --parallel only bounds concurrent PATCH requests. Any failure stops new
 // launches, with or without --skip-wait.
 type DeploymentOperations struct {
-	clientset            K8sClient
-	parallel             int
-	timeout              int
-	dryRun               bool
-	log                  *logger.Logger
-	minAge               *time.Duration
-	podLabels            []string
-	podAnnotations       []string
-	containerImages      []string          // restart only resources whose pods run a matching container image
-	parsedPodLabels      map[string]string // cached parsed pod labels
-	parsedPodAnnotations map[string]string // cached parsed pod annotations
-	skipWait             bool
-	runStop              *RunStop        // run-wide stop signal shared with the other resource types
-	pollInterval         time.Duration   // readiness poll interval (defaultPollInterval when zero)
-	podHealth            PodHealthPolicy // when a new-revision pod fails the rollout wait at once
+	clientset K8sClient
+	parallel  int
+	timeout   int
+	dryRun    bool
+	log       *logger.Logger
+	minAge    *time.Duration
+	podFilter
+	skipWait     bool
+	runStop      *RunStop        // run-wide stop signal shared with the other resource types
+	pollInterval time.Duration   // readiness poll interval (defaultPollInterval when zero)
+	podHealth    PodHealthPolicy // when a new-revision pod fails the rollout wait at once
 }
 
 // SetLogger replaces the logger (the configured root logger, so that
@@ -66,72 +62,17 @@ func (d *DeploymentOperations) SetPodHealthPolicy(p PodHealthPolicy) {
 // NewDeploymentOperations creates a new DeploymentOperations instance
 func NewDeploymentOperations(clientset K8sClient, parallel, timeout int, dryRun bool, minAge *time.Duration, podLabels []string, podAnnotations []string, containerImages []string, skipWait bool) *DeploymentOperations {
 	log := logger.NewLogger(dryRun)
-	parsedLabels, err := ParseLabelsOrAnnotationsStrict(podLabels)
-	if err != nil {
-		log.Warning("Ignoring malformed pod label filters: %v", err)
-	}
-	parsedAnnotations, err := ParseLabelsOrAnnotationsStrict(podAnnotations)
-	if err != nil {
-		log.Warning("Ignoring malformed pod annotation filters: %v", err)
-	}
 	return &DeploymentOperations{
-		clientset:            clientset,
-		parallel:             parallel,
-		timeout:              timeout,
-		dryRun:               dryRun,
-		log:                  log,
-		minAge:               minAge,
-		podLabels:            podLabels,
-		podAnnotations:       podAnnotations,
-		containerImages:      containerImages,
-		parsedPodLabels:      parsedLabels,
-		parsedPodAnnotations: parsedAnnotations,
-		skipWait:             skipWait,
-		podHealth:            DefaultPodHealthPolicy(),
+		clientset: clientset,
+		parallel:  parallel,
+		timeout:   timeout,
+		dryRun:    dryRun,
+		log:       log,
+		minAge:    minAge,
+		podFilter: newPodFilter(podLabels, podAnnotations, containerImages, log),
+		skipWait:  skipWait,
+		podHealth: DefaultPodHealthPolicy(),
 	}
-}
-
-// requiredPodLabels returns the parsed pod label requirements. Instances built
-// without the constructor (tests) are parsed on the fly.
-func (d *DeploymentOperations) requiredPodLabels() map[string]string {
-	if d.parsedPodLabels == nil {
-		return ParseLabelsOrAnnotations(d.podLabels)
-	}
-	return d.parsedPodLabels
-}
-
-// requiredPodAnnotations returns the parsed pod annotation requirements.
-func (d *DeploymentOperations) requiredPodAnnotations() map[string]string {
-	if d.parsedPodAnnotations == nil {
-		return ParseLabelsOrAnnotations(d.podAnnotations)
-	}
-	return d.parsedPodAnnotations
-}
-
-// hasPodFilters reports whether any pod-level filter (labels, annotations, or
-// container image) is active, based on the parsed (valid) filter values.
-func (d *DeploymentOperations) hasPodFilters() bool {
-	return len(d.requiredPodLabels()) > 0 ||
-		len(d.requiredPodAnnotations()) > 0 ||
-		len(nonEmptyStrings(d.containerImages)) > 0
-}
-
-// podMatchesFilters reports whether a pod satisfies all active pod-level filters
-// (required labels AND required annotations AND container image).
-func (d *DeploymentOperations) podMatchesFilters(pod *corev1.Pod) bool {
-	return d.podHasRequiredLabels(pod.Labels) &&
-		d.podHasRequiredAnnotations(pod.Annotations) &&
-		PodMatchesAnyImage(pod, d.containerImages)
-}
-
-// podHasRequiredLabels checks if a pod has all the required labels
-func (d *DeploymentOperations) podHasRequiredLabels(podLabels map[string]string) bool {
-	return MatchesRequirements(podLabels, d.requiredPodLabels())
-}
-
-// podHasRequiredAnnotations checks if a pod has all the required annotations
-func (d *DeploymentOperations) podHasRequiredAnnotations(podAnnotations map[string]string) bool {
-	return MatchesRequirements(podAnnotations, d.requiredPodAnnotations())
 }
 
 // deploymentCandidate is a Deployment selected for restart.

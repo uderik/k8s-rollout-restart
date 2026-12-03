@@ -40,7 +40,7 @@ const (
 // with, in order of preference.
 var strimziSupportedVersions = []string{"v1", "v1beta2"}
 
-// KafkaOperations implements KafkaOperator interface
+// KafkaOperations handles rolling restarts of Strimzi Kafka clusters.
 type KafkaOperations struct {
 	clientset     K8sClient
 	parallel      int
@@ -211,7 +211,7 @@ func (k *KafkaOperations) RestartPlannedKafkaClusters(ctx context.Context, plan 
 	if !k.dryRun && len(plan.targets) > 0 {
 		k.log.Info("Starting restart of %d Kafka cluster(s)", len(plan.targets))
 		apis := plan.apis
-		errs = append(errs, restartCRTargets(ctx, k.log, "Kafka", k.parallel, k.skipWait, rs, plan.targets,
+		errs = append(errs, restartCRTargets(ctx, k.log, "Kafka", k.parallel, rs, plan.targets,
 			func(ctx context.Context, t crTarget, rs *RunStop) error {
 				return k.restartKafkaCluster(ctx, t.namespace, t.name, apis, rs)
 			}))
@@ -740,7 +740,7 @@ func selectCRTargets(ctx context.Context, log *logger.Logger, kind string, paral
 // and the remaining targets are reported as "not started due to earlier
 // failure". restart may trip rs itself as soon as it knows the restart failed,
 // before waiting for what it already mutated. All errors are returned joined.
-func restartCRTargets(ctx context.Context, log *logger.Logger, kind string, parallel int, skipWait bool, rs *RunStop, targets []crTarget, restart func(context.Context, crTarget, *RunStop) error) error {
+func restartCRTargets(ctx context.Context, log *logger.Logger, kind string, parallel int, rs *RunStop, targets []crTarget, restart func(context.Context, crTarget, *RunStop) error) error {
 	rs = rs.orNew()
 	prefix := strings.ToLower(kind)
 	jobErrs, notStarted := runRolloutJobs(parallel, len(targets), rs, func(i int) error {

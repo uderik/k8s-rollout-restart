@@ -97,7 +97,7 @@ func TestPodHasRequiredLabels(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// Create a mock DeploymentOperations with required labels
 			ops := &DeploymentOperations{
-				podLabels: tt.requiredLabels,
+				podFilter: podFilter{podLabels: tt.requiredLabels},
 			}
 
 			result := ops.podHasRequiredLabels(tt.podLabels)
@@ -139,7 +139,7 @@ func TestPodHasRequiredLabelsStatefulSet(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// Create a mock StatefulSetOperations with required labels
 			ops := &StatefulSetOperations{
-				podLabels: tt.requiredLabels,
+				podFilter: podFilter{podLabels: tt.requiredLabels},
 			}
 
 			result := ops.podHasRequiredLabels(tt.podLabels)

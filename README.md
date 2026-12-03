@@ -36,7 +36,7 @@ go install github.com/uderik/k8s-rollout-restart@latest
 
 ## RBAC Requirements
 
-The repository ships [`scripts/k8s-restricted-acces.sh`](scripts/k8s-restricted-acces.sh), which creates a ServiceAccount, the RBAC objects below and a kubeconfig with a short-lived token.
+The repository ships [`scripts/k8s-restricted-access.sh`](scripts/k8s-restricted-access.sh), which creates a ServiceAccount, the RBAC objects below and a kubeconfig with a short-lived token.
 
 The permissions are split in two ClusterRoles:
 
@@ -108,24 +108,24 @@ Legacy migration is fail-safe:
 
 ```bash
 # Cluster-wide binding (default)
-./scripts/k8s-restricted-acces.sh create
+./scripts/k8s-restricted-access.sh create
 
 # Per-namespace binding
-TARGET_NAMESPACES=app1,app2 ./scripts/k8s-restricted-acces.sh create
+TARGET_NAMESPACES=app1,app2 ./scripts/k8s-restricted-access.sh create
 # or
-./scripts/k8s-restricted-acces.sh create app1,app2
+./scripts/k8s-restricted-access.sh create app1,app2
 
 # Without Zalando PostgreSQL support (drops postgresqls rule and pods "patch")
-ENABLE_POSTGRESQL=false ./scripts/k8s-restricted-acces.sh create
+ENABLE_POSTGRESQL=false ./scripts/k8s-restricted-access.sh create
 
 # Request a specific token lifetime (the API server may shorten it; the actual expiry is printed)
-TOKEN_DURATION=2h ./scripts/k8s-restricted-acces.sh create
+TOKEN_DURATION=2h ./scripts/k8s-restricted-access.sh create
 
 # Remove everything the script created (RBAC, ServiceAccount, kubeconfig file)
-./scripts/k8s-restricted-acces.sh delete
+./scripts/k8s-restricted-access.sh delete
 ```
 
-Other settings (`NAMESPACE`, `SERVICE_ACCOUNT_NAME`, `ROLE_PREFIX`, `KUBECONFIG_PATH`, `KUBECTL_CONTEXT`, `K8S_API_SERVER`) are described in `./scripts/k8s-restricted-acces.sh help`. The generated kubeconfig is written with mode `0600` and its context is named `restricted-context`:
+Other settings (`NAMESPACE`, `SERVICE_ACCOUNT_NAME`, `ROLE_PREFIX`, `KUBECONFIG_PATH`, `KUBECTL_CONTEXT`, `K8S_API_SERVER`) are described in `./scripts/k8s-restricted-access.sh help`. The generated kubeconfig is written with mode `0600` and its context is named `restricted-context`:
 
 ```bash
 export KUBECONFIG=./restricted-kubeconfig.yaml

@@ -117,7 +117,7 @@ func TestPodHasRequiredAnnotations(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// Create a mock DeploymentOperations with required annotations
 			ops := &DeploymentOperations{
-				podAnnotations: tt.requiredAnnotations,
+				podFilter: podFilter{podAnnotations: tt.requiredAnnotations},
 			}
 
 			result := ops.podHasRequiredAnnotations(tt.podAnnotations)
@@ -168,7 +168,7 @@ func TestPodHasRequiredAnnotationsStatefulSet(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// Create a mock StatefulSetOperations with required annotations
 			ops := &StatefulSetOperations{
-				podAnnotations: tt.requiredAnnotations,
+				podFilter: podFilter{podAnnotations: tt.requiredAnnotations},
 			}
 
 			result := ops.podHasRequiredAnnotations(tt.podAnnotations)
@@ -254,8 +254,10 @@ func TestPodHasRequiredLabelsAndAnnotations(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// Create a mock DeploymentOperations with required labels and annotations
 			ops := &DeploymentOperations{
-				podLabels:      tt.requiredLabels,
-				podAnnotations: tt.requiredAnnotations,
+				podFilter: podFilter{
+					podLabels:      tt.requiredLabels,
+					podAnnotations: tt.requiredAnnotations,
+				},
 			}
 
 			labelsMatch := ops.podHasRequiredLabels(tt.podLabels)

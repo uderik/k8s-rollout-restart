@@ -139,15 +139,15 @@ func TestParseLabelsOrAnnotations(t *testing.T) {
 }
 
 func TestHasPodFiltersUsesParsedValues(t *testing.T) {
-	d := &DeploymentOperations{podLabels: []string{"foo"}, containerImages: []string{""}}
+	d := &DeploymentOperations{podFilter: podFilter{podLabels: []string{"foo"}, containerImages: []string{""}}}
 	if d.hasPodFilters() {
 		t.Errorf("malformed/empty filters must not count as active")
 	}
-	d = &DeploymentOperations{podLabels: []string{"role="}}
+	d = &DeploymentOperations{podFilter: podFilter{podLabels: []string{"role="}}}
 	if !d.hasPodFilters() {
 		t.Errorf("key= is an active filter")
 	}
-	s := &StatefulSetOperations{podAnnotations: []string{"foo"}}
+	s := &StatefulSetOperations{podFilter: podFilter{podAnnotations: []string{"foo"}}}
 	if s.hasPodFilters() {
 		t.Errorf("malformed statefulset filters must not count as active")
 	}

@@ -64,12 +64,7 @@ const (
 	postgresqlCleanupTimeout = 30 * time.Second
 )
 
-// PostgresqlOperator interface for PostgreSQL clusters operations
-type PostgresqlOperator interface {
-	RestartPostgresqlClusters(ctx context.Context, namespaces []string) error
-}
-
-// PostgresqlOperations implements PostgresqlOperator interface
+// PostgresqlOperations handles rolling restarts of Zalando PostgreSQL clusters.
 type PostgresqlOperations struct {
 	clientset K8sClient
 	parallel  int
@@ -220,7 +215,7 @@ func (p *PostgresqlOperations) RestartPlannedPostgresqlClusters(ctx context.Cont
 	if !p.dryRun && len(plan.targets) > 0 {
 		p.log.Info("Starting restart of %d PostgreSQL cluster(s)", len(plan.targets))
 		apiPath := plan.apiPath
-		errs = append(errs, restartCRTargets(ctx, p.log, "PostgreSQL", p.parallel, p.skipWait, rs, plan.targets,
+		errs = append(errs, restartCRTargets(ctx, p.log, "PostgreSQL", p.parallel, rs, plan.targets,
 			func(ctx context.Context, t crTarget, rs *RunStop) error {
 				return p.restartPostgresqlCluster(ctx, t.namespace, t.name, apiPath, rs)
 			}))
